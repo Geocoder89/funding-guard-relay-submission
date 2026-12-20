@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $EUID == 0 && $# == 2 ]]
+root=/opt/funding-guard
+state=/etc/funding-guard
+live=funding-guard-live-broker.service
+credentials=funding-guard-live-credentials.service
+timer=funding-guard-live-window.timer
+socket=/run/funding-guard-broker/inference.sock
+credential=/run/funding-guard-live-credentials/session.json
+seal=$root/broker-control.sha256
+operator=$root/broker/apps/api/scripts/hosted/production-control.js
+[[ $1 =~ ^sha256:[a-f0-9]{64}$ && $2 =~ ^sha256:[a-f0-9]{64}$ ]]
+[[ -f $state/approved-images && ! -L $state/approved-images && $(stat -c '%u:%a' "$state/approved-images") == 0:600 ]]
+grep -Fxq "$1 $2" "$state/approved-images"
+[[ -f $state/release.env && ! -L $state/release.env && $(stat -c '%u:%a' "$state/release.env") == 0:600 ]]
+base=000000000000.dkr.ecr.us-east-1.amazonaws.com/funding-guard-offline-test
+grep -Fxq "FG_APP_IMAGE=$base/app@$1" "$state/release.env"
+grep -Fxq "FG_PROXY_IMAGE=$base/proxy@$2" "$state/release.env"
+exec 9>/run/lock/funding-guard-live-window.lock
+flock -n 9
+"$root/bin/release" check-start
+for path in "$state/live.enabled" "$socket" "$credential"; do [[ ! -e $path && ! -L $path ]]; done
+for unit in funding-guard-broker.service "$live" "$credentials" "$timer" funding-guard-live-window.service; do
+  phase=$(systemctl show "$unit" -P ActiveState)
+  [[ $phase == inactive || $phase == failed ]]
+  if [[ $unit != "$timer" ]]; then
+    [[ $(systemctl show "$unit" -P MainPID) == 0 && $(systemctl show "$unit" -P ControlPID) == 0 ]]
+  fi
+done
+[[ -f $seal && ! -L $seal && $(stat -c '%u:%g:%a' "$seal") == 0:0:600 ]]
+[[ $(<"$seal") =~ ^[a-f0-9]{64}$ && $(sha256sum "$operator" | cut -d' ' -f1) == "$(<"$seal")" ]]
+[[ -f $state/owner.env && ! -L $state/owner.env && $(stat -c '%u:%g:%a' "$state/owner.env") == 0:0:600 ]]
+verify() {
+  AWS_EC2_METADATA_DISABLED=true FG_APPROVED_CONTROL_ADMIN=yes FG_EXPECTED_CONTROL_DB=fg_relay_control FG_ACCOUNT_ID=000000000000 \
+    /usr/bin/node --env-file="$state/owner.env" "$operator" verify-live-window
+}
+verify
+# Bound and contain this one activation attempt on any post-enable failure.
+contain_on_failure() {
+  local rc=$?
+  if ((rc)); then "$root/bin/contain-live" "$1" "$2" || printf 'Live containment requires reconciliation\n' >&2; fi
+  exit "$rc"
+}
+trap 'contain_on_failure "$1" "$2"' EXIT
+install -o root -g root -m 0600 /dev/null "$state/live.enabled"
+systemctl start "$credentials"
+systemctl start "$live"
+for i in {1..30}; do [[ ! -S $socket ]] || break; sleep 1; done
+[[ -S $socket && $(stat -c '%u:%g:%a' "$socket") == 10002:10001:660 ]]
+systemctl is-active --quiet "$live"
+verify
+"$root/bin/release" live-reload
+systemctl start "$timer"
+systemctl is-active --quiet "$timer"
+verify
+trap - EXIT

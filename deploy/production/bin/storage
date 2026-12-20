@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $EUID == 0 && $# == 1 && $1 =~ ^(mount|empty|data)$ ]]
+
+mount=/srv/funding-guard-data
+data=$mount/pgdata
+identity=/etc/funding-guard/storage.uuid
+stable=/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_vol032543f6bfdb5a445
+serial=vol032543f6bfdb5a445
+
+refuse() {
+  printf 'Funding Guard storage refused: %s\n' "$1" >&2
+  exit 1
+}
+
+[[ -f $identity && ! -L $identity && $(stat -c '%u:%a' "$identity") == '0:600' ]] ||
+  refuse 'missing or unsafe filesystem identity file'
+mapfile -t uuids < "$identity"
+[[ ${#uuids[@]} == 1 && ${uuids[0]} =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ||
+  refuse 'invalid recorded filesystem UUID'
+[[ $(realpath -e -- "$mount") == "$mount" ]] || refuse 'missing or noncanonical mount path'
+mounted=$(findmnt -rn --mountpoint "$mount" -o MAJ:MIN,FSROOT) ||
+  refuse 'dedicated mount is absent'
+root=$(findmnt -rn --mountpoint / -o MAJ:MIN) || refuse 'root device could not be identified'
+[[ $root =~ ^[0-9]+:[0-9]+$ ]] || refuse 'ambiguous root filesystem'
+device=$(realpath -e -- "$stable") || refuse 'approved EBS identifier is unavailable'
+details=$(lsblk -dnro MAJ:MIN,SERIAL,TYPE -- "$device") || refuse 'EBS device could not be inspected'
+[[ $details != *$'\n'* ]] || refuse 'ambiguous block device'
+read -r number actual_serial type extra <<< "$details"
+[[ $number =~ ^[0-9]+:[0-9]+$ && $number != "$root" && $actual_serial == "$serial" && $type == disk && -z $extra ]] ||
+  refuse 'block device identity mismatch'
+[[ $mounted == "$number /" ]] || refuse 'wrong filesystem or filesystem subtree mounted'
+uuid=$(blkid -p -s UUID -o value -- "$device") || refuse 'filesystem UUID could not be probed'
+[[ $uuid == "${uuids[0]}" ]] || refuse 'filesystem UUID mismatch'
+
+if [[ $1 != mount ]]; then
+  [[ -d $data && $(realpath -e -- "$data") == "$data" && $(findmnt -rn --target "$data" -o TARGET) == "$mount" ]] ||
+    refuse 'PostgreSQL directory is outside the verified filesystem or is noncanonical'
+  [[ $(stat -c '%u:%g:%a' "$data") == '70:70:700' ]] || refuse 'PostgreSQL directory ownership or mode mismatch'
+  if [[ $1 == empty ]]; then
+    first_entry=$(find "$data" -mindepth 1 -maxdepth 1 -print -quit) || refuse 'PostgreSQL directory is unreadable'
+    [[ -z $first_entry ]] || refuse 'PostgreSQL initialization requires an empty directory'
+  else
+    [[ -f $data/PG_VERSION && ! -L $data/PG_VERSION && $(<"$data/PG_VERSION") == 17 ]] ||
+      refuse 'initialized PostgreSQL 17 data directory required'
+  fi
+fi

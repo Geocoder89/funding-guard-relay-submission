@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+set -euo pipefail
+state=/etc/funding-guard
+install=/opt/funding-guard
+manifest=$state/deployment.env
+[[ $EUID == 0 && -f $manifest && ! -L $manifest && $(stat -c '%u:%a' "$manifest") == '0:600' ]]
+get() {
+  local value
+  value=$(sed -n "s/^${1}=//p" "$manifest")
+  [[ -n $value && $value != *$'\n'* ]]
+  printf '%s' "$value"
+}
+account=$(get FG_ACCOUNT_ID)
+id=$(get FG_DEPLOYMENT_ID)
+region=$(get FG_REGION)
+domain=$(get FG_DOMAIN)
+deadline=$(get FG_DEADLINE)
+[[ $account =~ ^[0-9]{12}$ && $id =~ ^[a-z][a-z0-9-]{2,20}$ && $region == us-east-1 ]]
+[[ $domain =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ && ${#domain} -le 253 ]]
+[[ $deadline =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]
+expires=$(date -u -d "$deadline" +%s)
+project="funding-guard-$id"
+release_env=$state/release.env
+# Compose gives the shell environment precedence over the root-owned release manifest.
+unset FG_APP_IMAGE FG_PROXY_IMAGE
+dc() {
+  local env_file=$1
+  shift
+  docker compose -p "$project" --env-file "$env_file" -f "$install/compose.yaml" "$@"
+}
+before_deadline() {
+  local now
+  now=$(date -u +%s) && [[ $now =~ ^[0-9]+$ ]] || return 1
+  if (( now >= expires )); then
+    printf 'Funding Guard deployment has expired\n' >&2
+    return 1
+  fi
+}
+start_lock() {
+  exec 9>/run/lock/"$project".lock
+  flock -n 9
+}
+check_start() {
+  before_deadline && "$install/bin/storage" data
+}
+stop_operation() {
+  local operation=$1 rc
+  shift
+  if "$@"; then
+    printf 'Funding Guard expiry %s: success (exit 0)\n' "$operation"
+  else
+    rc=$?
+    printf 'Funding Guard expiry %s: failed (exit %s)\n' "$operation" "$rc" >&2
+    shutdown_failed=1
+  fi
+}
+expire_services() {
+  local env_file=$1 shutdown_failed=0
+  stop_operation ingress-api dc "$env_file" stop proxy api
+  stop_operation host-broker systemctl stop funding-guard-broker.service
+  stop_operation live-broker systemctl stop funding-guard-live-broker.service
+  return "$shutdown_failed"
+}
+start_public_services() {
+  local env_file=$1
+  shift
+  check_start
+  if ! dc "$env_file" "$@"; then
+    dc "$env_file" stop proxy api
+    return 1
+  fi
+  # A rollout that crossed the deadline cannot publish a new release manifest.
+  if ! before_deadline; then
+    expire_services "$env_file"
+    return 1
+  fi
+}
+case "${1:-}" in
+  render-proxy)
+    [[ $# == 1 ]]
+    sed "s/__DOMAIN__/$domain/g" "$install/nginx.conf.in"
+    ;;
+  expire)
+    [[ $# == 1 ]]
+    now=$(date -u +%s)
+    [[ $now =~ ^[0-9]+$ ]]
+    if (( now >= expires )); then
+      # Expiry must still be able to stop services during a stuck rollout.
+      expire_services "$release_env"
+    fi
+    ;;
+  check-deadline)
+    [[ $# == 1 ]]
+    before_deadline
+    ;;
+  check-start)
+    [[ $# == 1 ]]
+    check_start
+    ;;
+  db-init)
+    [[ $# == 1 ]]
+    start_lock
+    before_deadline
+    "$install/bin/storage" empty
+    db_image=$(dc "$release_env" config --images db)
+    [[ $db_image =~ ^postgres:17\.12-alpine@sha256:[a-f0-9]{64}$ ]]
+    before_deadline
+    "$install/bin/storage" empty
+    docker run --rm -i --network none --user 70:70 --cap-drop ALL \
+      --security-opt no-new-privileges --pull never --entrypoint initdb \
+      --mount type=bind,source=/srv/funding-guard-data/pgdata,target=/var/lib/postgresql/data "$db_image" \
+      -D /var/lib/postgresql/data -U postgres --locale=C --encoding=UTF8 \
+      --auth-host=scram-sha-256 --auth-local=peer --pwfile=/dev/stdin
+    ;;
+  db-start)
+    [[ $# == 1 ]]
+    start_lock
+    check_start
+    dc "$release_env" up -d --wait --no-build --pull never db
+    ;;
+  activate)
+    [[ $# == 3 && $2 =~ ^sha256:[a-f0-9]{64}$ && $3 =~ ^sha256:[a-f0-9]{64}$ ]]
+    start_lock
+    check_start
+    systemctl restart funding-guard-firewall.service
+    systemctl is-active --quiet funding-guard-firewall.service
+    [[ $(stat -c '%u:%a' "$state/approved-images") == '0:600' && ! -L "$state/approved-images" ]]
+    grep -Fxq "$2 $3" "$state/approved-images"
+    base="$account.dkr.ecr.$region.amazonaws.com/$project"
+    [[ $(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$base/app@$2") == linux/arm64 ]]
+    [[ $(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$base/proxy@$3") == linux/arm64 ]]
+    # The expected role/identity schema and image compatibility are verified before staging.
+    umask 077
+    candidate=$(mktemp "$state/.release.XXXXXX")
+    trap 'rm -f "$candidate"' EXIT
+    printf 'FG_APP_IMAGE=%s/app@%s\nFG_PROXY_IMAGE=%s/proxy@%s\n' "$base" "$2" "$base" "$3" > "$candidate"
+    dc "$candidate" config --quiet
+    start_public_services "$candidate" up -d --wait --no-build --pull never db api proxy
+    mv -f "$candidate" "$release_env"
+    ;;
+  live-reload)
+    [[ $# == 1 ]]
+    start_lock
+    start_public_services "$release_env" -f "$install/compose.live-activation.yaml" \
+      up -d --wait --no-build --pull never api
+    ;;
+  *)
+    printf '%s\n' 'Usage: release render-proxy | expire | check-deadline | check-start | db-init | db-start | activate APP_DIGEST PROXY_DIGEST | live-reload' >&2
+    exit 2
+    ;;
+esac

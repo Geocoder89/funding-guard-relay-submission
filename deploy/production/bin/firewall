@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $EUID == 0 && $# == 0 ]]
+# Docker uses the iptables backend. Failure to install any IPv4/IPv6 protection stops bring-up.
+ensure_chain() {
+  local bin=$1 base=$2 chain=$3
+  "$bin" -w -nL "$base" >/dev/null
+  "$bin" -w -nL "$chain" >/dev/null 2>&1 || "$bin" -w -N "$chain"
+}
+insert() {
+  local bin=$1 chain=$2
+  shift 2
+  "$bin" -w -C "$chain" "$@" 2>/dev/null || "$bin" -w -I "$chain" 1 "$@"
+}
+ensure_chain iptables DOCKER-USER FG-CONTAINERS
+ensure_chain iptables INPUT FG-LOCAL
+ensure_chain iptables OUTPUT FG-HOST
+for bridge in br-fg-edge br-fg-db; do
+  insert iptables FG-CONTAINERS -i "$bridge" ! -o "$bridge" -m conntrack --ctstate NEW -j DROP
+  insert iptables FG-CONTAINERS -i "$bridge" -d 169.254.0.0/16 -j DROP
+  insert iptables FG-LOCAL -i "$bridge" -m conntrack --ctstate NEW -j DROP
+  insert iptables FG-LOCAL -i "$bridge" -d 169.254.0.0/16 -j DROP
+done
+insert iptables DOCKER-USER -j FG-CONTAINERS
+insert iptables INPUT -j FG-LOCAL
+uid=$(id -u fgbroker)
+# Keep broker egress in its own chain so upgrades of the pre-existing host chain
+# cannot put a broad HTTPS rule before the metadata deny.
+ensure_chain iptables OUTPUT FG-BROKER
+insert iptables FG-BROKER -j REJECT
+insert iptables FG-BROKER -p tcp --dport 443 -j ACCEPT
+insert iptables FG-BROKER -d 10.73.0.2/32 -p udp --dport 53 -j ACCEPT
+insert iptables FG-BROKER -d 10.73.0.2/32 -p tcp --dport 53 -j ACCEPT
+insert iptables FG-BROKER -d 172.30.74.2/32 -p tcp --dport 5432 -j ACCEPT
+insert iptables FG-BROKER -d 169.254.0.0/16 -j REJECT
+insert iptables FG-HOST -d 172.30.74.2/32 -p tcp --dport 5432 -m owner ! --uid-owner 0 -j REJECT
+insert iptables FG-HOST -d 169.254.0.0/16 -m owner ! --uid-owner 0 -j REJECT
+insert iptables FG-HOST -m owner --uid-owner "$uid" -j FG-BROKER
+insert iptables OUTPUT -j FG-HOST
+ensure_chain ip6tables FORWARD FG6-CONTAINERS
+ensure_chain ip6tables OUTPUT FG6-HOST
+insert ip6tables FG6-CONTAINERS -d fd00:ec2::254/128 -j DROP
+insert ip6tables FORWARD -j FG6-CONTAINERS
+insert ip6tables FG6-HOST -d fd00:ec2::254/128 -j REJECT
+insert ip6tables OUTPUT -j FG6-HOST

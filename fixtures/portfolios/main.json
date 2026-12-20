@@ -1,0 +1,133 @@
+{
+  "businessId": "business-demo",
+  "currency": "USD",
+  "version": 1,
+  "asOf": "2026-11-26",
+  "horizonEnd": "2026-12-25",
+  "projects": [
+    { "id": "project-a", "businessId": "business-demo" },
+    { "id": "project-b", "businessId": "business-demo" },
+    { "id": "project-c", "businessId": "business-demo" }
+  ],
+  "accounts": [
+    {
+      "id": "A",
+      "businessId": "business-demo",
+      "projectId": "project-a",
+      "currency": "USD",
+      "asOf": "2026-11-26",
+      "settledBalanceCents": 1200000,
+      "outgoingTransfersAllowed": true
+    },
+    {
+      "id": "B",
+      "businessId": "business-demo",
+      "projectId": "project-b",
+      "currency": "USD",
+      "asOf": "2026-11-26",
+      "settledBalanceCents": 300000,
+      "outgoingTransfersAllowed": true
+    },
+    {
+      "id": "C",
+      "businessId": "business-demo",
+      "projectId": "project-c",
+      "currency": "USD",
+      "asOf": "2026-11-26",
+      "settledBalanceCents": 800000,
+      "outgoingTransfersAllowed": true
+    }
+  ],
+  "obligations": [
+    {
+      "id": "bill-a",
+      "businessId": "business-demo",
+      "projectId": "project-a",
+      "fundingAccountId": "A",
+      "currency": "USD",
+      "outstandingAmountCents": 800000,
+      "dueDate": "2026-12-01",
+      "status": "OPEN",
+      "mandatory": false
+    },
+    {
+      "id": "bill-b",
+      "businessId": "business-demo",
+      "projectId": "project-b",
+      "fundingAccountId": "B",
+      "currency": "USD",
+      "outstandingAmountCents": 700000,
+      "dueDate": "2026-12-02",
+      "status": "OPEN",
+      "mandatory": true
+    },
+    {
+      "id": "bill-c",
+      "businessId": "business-demo",
+      "projectId": "project-c",
+      "fundingAccountId": "C",
+      "currency": "USD",
+      "outstandingAmountCents": 600000,
+      "dueDate": "2026-12-03",
+      "status": "OPEN",
+      "mandatory": false
+    }
+  ],
+  "expectedReceipts": [
+    {
+      "id": "receipt-a",
+      "businessId": "business-demo",
+      "projectId": "project-a",
+      "destinationAccountId": "A",
+      "currency": "USD",
+      "amountCents": 1500000,
+      "expectedDate": "2026-12-15",
+      "status": "EXPECTED"
+    }
+  ],
+  "milestones": [
+    {
+      "id": "milestone-a",
+      "businessId": "business-demo",
+      "projectId": "project-a",
+      "name": "Cabinet installation complete",
+      "targetDate": "2026-12-10",
+      "status": "PENDING"
+    }
+  ],
+  "dependencies": [
+    {
+      "id": "dependency-bill-a",
+      "businessId": "business-demo",
+      "fromNodeType": "OBLIGATION",
+      "fromNodeId": "bill-a",
+      "toNodeType": "MILESTONE",
+      "toNodeId": "milestone-a",
+      "relationship": "COMPLETION_PREREQUISITE"
+    },
+    {
+      "id": "dependency-receipt-a",
+      "businessId": "business-demo",
+      "fromNodeType": "MILESTONE",
+      "fromNodeId": "milestone-a",
+      "toNodeType": "RECEIPT",
+      "toNodeId": "receipt-a",
+      "relationship": "COMPLETION_PREREQUISITE"
+    }
+  ],
+  "evidence": [],
+  "policy": {
+    "businessId": "business-demo",
+    "currency": "USD",
+    "version": 1,
+    "reserves": [
+      { "accountId": "A", "hardReserveCents": 0, "softReserveCents": 0 },
+      { "accountId": "B", "hardReserveCents": 0, "softReserveCents": 0 },
+      { "accountId": "C", "hardReserveCents": 0, "softReserveCents": 0 }
+    ],
+    "transferPermissions": [
+      { "sourceAccountId": "A", "destinationAccountId": "B", "allowed": true },
+      { "sourceAccountId": "C", "destinationAccountId": "B", "allowed": true }
+    ]
+  }
+}

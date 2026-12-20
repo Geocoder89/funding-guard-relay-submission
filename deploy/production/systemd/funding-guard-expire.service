@@ -1,0 +1,7 @@
+[Unit]
+Description=Funding Guard expire
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/funding-guard/bin/release expire

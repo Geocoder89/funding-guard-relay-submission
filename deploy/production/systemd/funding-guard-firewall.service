@@ -1,0 +1,13 @@
+[Unit]
+Description=Funding Guard container and metadata firewall
+Requires=docker.service
+After=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/funding-guard/bin/firewall
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

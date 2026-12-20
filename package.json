@@ -1,0 +1,51 @@
+{
+  "name": "funding-guard",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "apps/api",
+    "apps/web",
+    "packages/domain",
+    "packages/contracts"
+  ],
+  "engines": {
+    "node": ">=24 <25",
+    "npm": ">=11 <12"
+  },
+  "scripts": {
+    "lint": "eslint . --max-warnings 0",
+    "format": "prettier . --write",
+    "format:check": "prettier . --check",
+    "typecheck": "npm run db:generate && tsc --noEmit -p tsconfig.json && npm run typecheck --workspaces",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "build": "npm run build:api && npm run build --workspace @funding-guard/web",
+    "check": "npm run db:generate && npm run lint && npm run format:check && npm run typecheck && npm test && npm run build",
+    "db:validate": "npm run db:validate --workspace @funding-guard/api",
+    "db:generate": "npm run db:generate --workspace @funding-guard/api",
+    "db:migrate": "npm run db:migrate --workspace @funding-guard/api",
+    "db:status": "npm run db:status --workspace @funding-guard/api",
+    "db:seed": "npm run db:seed --workspace @funding-guard/api",
+    "test:database": "vitest run --config vitest.database.config.ts",
+    "check:database": "npm run db:validate && npm run db:generate && npm run test:database",
+    "build:api": "npm run db:generate && npm run build --workspace @funding-guard/domain && npm run build --workspace @funding-guard/contracts && npm run build --workspace @funding-guard/api",
+    "smoke:api": "node scripts/smoke-api.mjs"
+  },
+  "overrides": {
+    "@prisma/config@7.10.1": {
+      "effect": "3.22.1"
+    }
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.0",
+    "@types/node": "^24.0.0",
+    "eslint": "^10.0.0",
+    "fast-check": "^4.0.0",
+    "prettier": "^3.6.0",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.46.0",
+    "vitest": "^4.0.0",
+    "vite": "^7.2.0"
+  }
+}

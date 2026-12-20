@@ -1,0 +1,45 @@
+[Unit]
+Description=Funding Guard governed live host inference broker
+After=network-online.target funding-guard-firewall.service funding-guard-broker-storage.service
+Requires=funding-guard-firewall.service funding-guard-broker-storage.service
+Conflicts=funding-guard-broker.service
+RequiresMountsFor=/var/lib/funding-guard-witness
+BindsTo=var-lib-funding\x2dguard\x2dwitness.mount
+ConditionPathExists=/etc/funding-guard/live-risk-approval.json
+ConditionPathExists=/etc/funding-guard/live.enabled
+ConditionPathExists=/opt/funding-guard/broker-resolv.conf
+ConditionPathExists=/run/funding-guard-live-credentials/session.json
+
+[Service]
+Type=simple
+User=fgbroker
+Group=fgipc
+EnvironmentFile=/etc/funding-guard/broker.env
+EnvironmentFile=/etc/funding-guard/deployment.env
+Environment=INFERENCE_BROKER_MODE=live-host
+Environment=INFERENCE_BROKER_SOCKET=/run/funding-guard-broker/inference.sock
+Environment=INFERENCE_WITNESS=/var/lib/funding-guard-witness/state
+Environment=AWS_EC2_METADATA_DISABLED=true
+UnsetEnvironment=AWS_BEARER_TOKEN_BEDROCK
+ExecStartPre=/opt/funding-guard/bin/broker-storage mount-view
+ExecStart=/usr/bin/node /opt/funding-guard/broker/apps/api/dist/inference/broker-main.js
+RuntimeDirectory=funding-guard-broker
+RuntimeDirectoryMode=0750
+UMask=0027
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+BindReadOnlyPaths=/opt/funding-guard/broker-resolv.conf:/etc/resolv.conf
+CapabilityBoundingSet=
+ReadWritePaths=/var/lib/funding-guard-witness /run/funding-guard-broker
+MemoryMax=192M
+CPUQuota=35%
+Restart=no
+TimeoutStopSec=35
+KillMode=control-group

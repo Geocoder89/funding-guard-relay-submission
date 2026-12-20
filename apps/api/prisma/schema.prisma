@@ -1,0 +1,310 @@
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "esm"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Currency {
+  USD
+}
+
+enum ObligationStatus {
+  OPEN
+  PAID
+  CANCELLED
+}
+
+enum MilestoneStatus {
+  PENDING
+  IN_PROGRESS
+  COMPLETED
+}
+
+enum ReceiptStatus {
+  EXPECTED
+  RECEIVED
+  CANCELLED
+}
+
+enum EvidenceStatus {
+  PENDING_REVIEW
+  CONFIRMED
+  DISMISSED
+}
+
+enum DependencyFromType {
+  OBLIGATION
+  MILESTONE
+}
+
+enum DependencyToType {
+  MILESTONE
+  RECEIPT
+}
+
+enum DependencyRelationship {
+  COMPLETION_PREREQUISITE
+}
+
+model Business {
+  id                   String               @id
+  currency             Currency
+  snapshotVersion      BigInt
+  asOf                 DateTime             @db.Date
+  horizonEnd           DateTime             @db.Date
+  currentPolicyVersion BigInt
+  createdAt            DateTime             @default(now()) @db.Timestamptz(6)
+  currentPolicy        FundingPolicy        @relation("CurrentPolicy", fields: [id, currentPolicyVersion], references: [businessId, version], onDelete: NoAction, onUpdate: NoAction)
+  policies             FundingPolicy[]      @relation("PolicyHistory")
+  projects             Project[]
+  accounts             Account[]
+  obligations          Obligation[]
+  milestones           Milestone[]
+  receipts             ExpectedReceipt[]
+  evidence             Evidence[]
+  decisions            DecisionEvaluation[]
+}
+
+model Project {
+  businessId  String
+  id          String
+  business    Business          @relation(fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  accounts    Account[]
+  obligations Obligation[]
+  milestones  Milestone[]
+  receipts    ExpectedReceipt[]
+
+  @@id([businessId, id])
+}
+
+model Account {
+  businessId               String
+  id                       String
+  projectId                String?
+  currency                 Currency
+  asOf                     DateTime             @db.Date
+  settledBalanceCents      BigInt
+  outgoingTransfersAllowed Boolean
+  business                 Business             @relation(fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  project                  Project?             @relation(fields: [businessId, projectId], references: [businessId, id], onDelete: Restrict, onUpdate: NoAction)
+  obligations              Obligation[]
+  receipts                 ExpectedReceipt[]
+  reserves                 AccountReserve[]
+  outgoingPermissions      TransferPermission[] @relation("PermissionSource")
+  incomingPermissions      TransferPermission[] @relation("PermissionDestination")
+
+  @@id([businessId, id])
+  @@index([businessId, projectId])
+}
+
+model Obligation {
+  businessId        String
+  id                String
+  projectId         String
+  fundingAccountId  String
+  currency          Currency
+  status            ObligationStatus
+  currentRevisionId String
+  business          Business             @relation(fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  project           Project              @relation(fields: [businessId, projectId], references: [businessId, id], onDelete: Restrict, onUpdate: NoAction)
+  account           Account              @relation(fields: [businessId, fundingAccountId], references: [businessId, id], onDelete: Restrict, onUpdate: NoAction)
+  currentRevision   ObligationRevision   @relation("CurrentRevision", fields: [businessId, id, currentRevisionId], references: [businessId, obligationId, id], onDelete: NoAction, onUpdate: NoAction)
+  revisions         ObligationRevision[] @relation("RevisionHistory")
+  dependencies      Dependency[]
+  evidence          Evidence[]           @relation("MatchedObligation")
+
+  @@id([businessId, id])
+  @@index([businessId, projectId])
+  @@index([businessId, fundingAccountId])
+}
+
+model ObligationRevision {
+  businessId             String
+  obligationId           String
+  id                     String
+  version                BigInt
+  outstandingAmountCents BigInt
+  dueDate                DateTime?    @db.Date
+  mandatory              Boolean
+  sourceReference        String
+  evidenceId             String?
+  verifiedAt             DateTime     @db.Timestamptz(6)
+  recordedAt             DateTime     @default(now()) @db.Timestamptz(6)
+  obligation             Obligation   @relation("RevisionHistory", fields: [businessId, obligationId], references: [businessId, id], onDelete: Restrict, onUpdate: NoAction)
+  currentFor             Obligation[] @relation("CurrentRevision")
+  evidence               Evidence?    @relation("RevisionEvidence", fields: [businessId, evidenceId], references: [businessId, id], onDelete: Restrict, onUpdate: NoAction)
+  comparedBy             Evidence[]   @relation("ComparedRevision")
+
+  @@id([businessId, obligationId, id])
+  @@unique([businessId, id])
+  @@unique([businessId, obligationId, version])
+  @@index([businessId, evidenceId])
+}
+
+model Milestone {
+  businessId String
+  id         String
+  projectId  String
+  name       String
+  targetDate DateTime?       @db.Date
+  status     MilestoneStatus
+  business   Business        @relation(fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  project    Project         @relation(fields: [businessId, projectId], references: [businessId, id], onDelete: Restrict, onUpdate: NoAction)
+  outgoing   Dependency[]    @relation("DependencyFromMilestone")
+  incoming   Dependency[]    @relation("DependencyToMilestone")
+
+  @@id([businessId, id])
+  @@index([businessId, projectId])
+}
+
+model ExpectedReceipt {
+  businessId           String
+  id                   String
+  projectId            String
+  destinationAccountId String
+  currency             Currency
+  amountCents          BigInt
+  expectedDate         DateTime?     @db.Date
+  status               ReceiptStatus
+  business             Business      @relation(fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  project              Project       @relation(fields: [businessId, projectId], references: [businessId, id], onDelete: Restrict, onUpdate: NoAction)
+  account              Account       @relation(fields: [businessId, destinationAccountId], references: [businessId, id], onDelete: Restrict, onUpdate: NoAction)
+  dependencies         Dependency[]
+
+  @@id([businessId, id])
+  @@index([businessId, projectId])
+  @@index([businessId, destinationAccountId])
+}
+
+model Dependency {
+  businessId       String
+  id               String
+  fromNodeType     DependencyFromType
+  toNodeType       DependencyToType
+  relationship     DependencyRelationship
+  fromObligationId String?
+  fromMilestoneId  String?
+  toMilestoneId    String?
+  toReceiptId      String?
+  fromObligation   Obligation?            @relation(fields: [businessId, fromObligationId], references: [businessId, id], onDelete: Restrict, onUpdate: NoAction)
+  fromMilestone    Milestone?             @relation("DependencyFromMilestone", fields: [businessId, fromMilestoneId], references: [businessId, id], onDelete: Restrict, onUpdate: NoAction)
+  toMilestone      Milestone?             @relation("DependencyToMilestone", fields: [businessId, toMilestoneId], references: [businessId, id], onDelete: Restrict, onUpdate: NoAction)
+  toReceipt        ExpectedReceipt?       @relation(fields: [businessId, toReceiptId], references: [businessId, id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@id([businessId, id])
+  @@unique([businessId, fromObligationId, toMilestoneId])
+  @@unique([businessId, fromMilestoneId, toMilestoneId])
+  @@unique([businessId, fromMilestoneId, toReceiptId])
+  @@index([businessId, toMilestoneId])
+  @@index([businessId, toReceiptId])
+}
+
+model FundingPolicy {
+  businessId  String
+  version     BigInt
+  currency    Currency
+  recordedAt  DateTime             @default(now()) @db.Timestamptz(6)
+  business    Business             @relation("PolicyHistory", fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  currentFor  Business[]           @relation("CurrentPolicy")
+  reserves    AccountReserve[]
+  permissions TransferPermission[]
+  decisions   DecisionEvaluation[]
+
+  @@id([businessId, version])
+}
+
+model AccountReserve {
+  businessId       String
+  policyVersion    BigInt
+  accountId        String
+  hardReserveCents BigInt
+  softReserveCents BigInt
+  policy           FundingPolicy @relation(fields: [businessId, policyVersion], references: [businessId, version], onDelete: Restrict, onUpdate: NoAction)
+  account          Account       @relation(fields: [businessId, accountId], references: [businessId, id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@id([businessId, policyVersion, accountId])
+  @@index([businessId, accountId])
+}
+
+model TransferPermission {
+  businessId           String
+  policyVersion        BigInt
+  sourceAccountId      String
+  destinationAccountId String
+  allowed              Boolean
+  policy               FundingPolicy @relation(fields: [businessId, policyVersion], references: [businessId, version], onDelete: Restrict, onUpdate: NoAction)
+  source               Account       @relation("PermissionSource", fields: [businessId, sourceAccountId], references: [businessId, id], onDelete: Restrict, onUpdate: NoAction)
+  destination          Account       @relation("PermissionDestination", fields: [businessId, destinationAccountId], references: [businessId, id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@id([businessId, policyVersion, sourceAccountId, destinationAccountId])
+  @@index([businessId, sourceAccountId])
+  @@index([businessId, destinationAccountId])
+}
+
+model Evidence {
+  businessId          String
+  id                  String
+  matchedObligationId String?
+  comparedRevisionId  String?
+  status              EvidenceStatus
+  material            Boolean
+  sourceType          String
+  sourceReference     String
+  originalText        String
+  observedAt          DateTime             @db.Timestamptz(6)
+  originalAiOutput    Json?
+  extractedFields     Json?
+  extractionMetadata  Json?
+  humanCorrections    Json?
+  reviewReason        String?
+  reviewedAt          DateTime?            @db.Timestamptz(6)
+  recordedAt          DateTime             @default(now()) @db.Timestamptz(6)
+  business            Business             @relation(fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  obligation          Obligation?          @relation("MatchedObligation", fields: [businessId, matchedObligationId], references: [businessId, id], onDelete: Restrict, onUpdate: NoAction)
+  comparedRevision    ObligationRevision?  @relation("ComparedRevision", fields: [businessId, matchedObligationId, comparedRevisionId], references: [businessId, obligationId, id], onDelete: Restrict, onUpdate: NoAction)
+  revisions           ObligationRevision[] @relation("RevisionEvidence")
+
+  @@id([businessId, id])
+  @@index([businessId, matchedObligationId])
+  @@index([businessId, status, material])
+}
+
+model DecisionEvaluation {
+  businessId      String
+  id              String
+  snapshotVersion BigInt
+  policyVersion   BigInt
+  engineVersion   String
+  asOf            DateTime           @db.Date
+  horizonEnd      DateTime           @db.Date
+  inputs          Json
+  results         Json
+  recordedAt      DateTime           @default(now()) @db.Timestamptz(6)
+  business        Business           @relation(fields: [businessId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  policy          FundingPolicy      @relation(fields: [businessId, policyVersion], references: [businessId, version], onDelete: Restrict, onUpdate: NoAction)
+  selection       DecisionSelection?
+
+  @@id([businessId, id])
+  @@index([businessId, recordedAt])
+}
+
+model DecisionSelection {
+  businessId       String
+  id               String
+  decisionId       String
+  operation        String
+  idempotencyKey   String
+  requestHash      String
+  planId           String
+  acknowledgements Json
+  selectedAt       DateTime           @default(now()) @db.Timestamptz(6)
+  decision         DecisionEvaluation @relation(fields: [businessId, decisionId], references: [businessId, id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@id([businessId, id])
+  @@unique([businessId, decisionId])
+  @@unique([businessId, operation, idempotencyKey])
+}

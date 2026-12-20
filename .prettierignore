@@ -1,0 +1,10 @@
+node_modules/
+dist/
+coverage/
+.cache/
+package-lock.json
+
+apps/api/src/generated/
+
+# Preserve the supplied standalone design prototype as a visual reference.
+docs/design/m6-compact/concept.html

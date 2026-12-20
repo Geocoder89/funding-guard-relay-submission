@@ -1,0 +1,6 @@
+[Unit]
+Description=Funding Guard admission
+
+[Service]
+Type=oneshot
+ExecStart=/opt/funding-guard/bin/admission

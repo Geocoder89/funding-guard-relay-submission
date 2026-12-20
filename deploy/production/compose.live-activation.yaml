@@ -1,0 +1,11 @@
+# Deliberately excluded from the default release command. Separate owner approval required.
+services:
+  api:
+    environment:
+      FG_APPROVED_HOST_BEDROCK_ROUTE: mvp-estimated-risk-v1
+      EVIDENCE_EXTRACTION_MODE: bedrock
+      FINANCIAL_INTELLIGENCE_V2_MODE: bedrock
+      FINANCIAL_INTELLIGENCE_MODE: disabled
+      INFERENCE_BROKER_SOCKET: /run/funding-guard-broker/inference.sock
+    volumes:
+      - /run/funding-guard-broker:/run/funding-guard-broker:ro

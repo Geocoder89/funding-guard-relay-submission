@@ -1,0 +1,11 @@
+[Unit]
+Description=Schedule Funding Guard expire
+
+[Timer]
+OnBootSec=1s
+OnCalendar=minutely
+Persistent=true
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

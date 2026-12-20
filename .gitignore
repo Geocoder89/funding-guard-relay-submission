@@ -1,0 +1,25 @@
+node_modules/
+dist/
+coverage/
+.cache/
+.env
+.env.*
+!.env.example
+*.tsbuildinfo
+*.log
+.DS_Store
+.terraform/
+*.tfstate
+*.tfstate.*
+
+# Terraform sensitive configuration
+*.tfvars
+*.tfvars.json
+*.tfplan
+
+# Local credentials and private keys
+.aws/
+*.pem
+*.key
+
+apps/api/src/generated/

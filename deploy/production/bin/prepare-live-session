@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $EUID == 0 && $# == 0 ]]
+state=/etc/funding-guard
+manifest=$state/deployment.env
+approval=$state/live-risk-approval.json
+[[ -f $state/live.enabled && ! -L $state/live.enabled && $(stat -c '%u:%a' "$state/live.enabled") == '0:600' ]]
+[[ $(stat -c '%u:%a' "$manifest") == '0:600' && ! -L $manifest ]]
+[[ $(stat -c '%u:%a' "$approval") == '0:440' && ! -L $approval ]]
+account=$(sed -n 's/^FG_ACCOUNT_ID=//p' "$manifest")
+id=$(sed -n 's/^FG_DEPLOYMENT_ID=//p' "$manifest")
+[[ $account =~ ^[0-9]{12}$ && $id =~ ^[a-z][a-z0-9-]{2,20}$ ]]
+end=$(jq -er --arg account "$account" 'select(.ownerAcceptedEstimate == true and .version == "mvp-estimated-risk-v1" and .accountId == $account and .region == "us-east-1" and .profile == "us.anthropic.claude-haiku-4-5-20251001-v1:0") | .expiresAt' "$approval")
+start=$(jq -er .startsAt "$approval")
+now=$(date -u +%s)
+(( now >= $(date -u -d "$start" +%s) && now < $(date -u -d "$end" +%s) ))
+dir=/run/funding-guard-live-credentials
+[[ $(stat -c '%u:%a' "$dir") == '0:710' && ! -L $dir && $(stat -c '%G' "$dir") == fgipc ]]
+umask 077
+tmp=$(mktemp "$dir/.session.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+# This explicit, root-only operation obtains a fresh 15-minute session using the
+# instance identity. It never inherits an AWS profile or copies credentials to containers.
+env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/nonexistent AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null \
+  AWS_DEFAULT_REGION=us-east-1 aws sts assume-role --role-arn "arn:aws:iam::$account:role/funding-guard-$id-inference-disabled" \
+  --role-session-name "funding-guard-host" --duration-seconds 900 --output json |
+  jq -e --arg role "arn:aws:sts::$account:assumed-role/funding-guard-$id-inference-disabled/funding-guard-host" '
+    select(.AssumedRoleUser.Arn == $role) |
+    .Credentials | select(.AccessKeyId and .SecretAccessKey and .SessionToken and .Expiration)
+  ' > "$tmp"
+# Recheck the gate before exposing a session obtained while an owner was disabling inference.
+[[ -f $state/live.enabled && ! -L $state/live.enabled && $(stat -c '%u:%a' "$state/live.enabled") == '0:600' ]]
+(( $(date -u +%s) < $(date -u -d "$end" +%s) ))
+chown fgbroker:fgipc "$tmp"
+chmod 0600 "$tmp"
+mv -f "$tmp" "$dir/session.json"

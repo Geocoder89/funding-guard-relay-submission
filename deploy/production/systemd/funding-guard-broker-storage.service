@@ -1,0 +1,17 @@
+[Unit]
+Description=Funding Guard broker storage identity verification
+RequiresMountsFor=/var/lib/funding-guard-witness /srv/funding-guard-data
+
+[Service]
+Type=oneshot
+ExecStart=/opt/funding-guard/bin/broker-storage verify
+TimeoutStartSec=15
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateNetwork=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+InaccessiblePaths=/etc/funding-guard/owner.env /etc/funding-guard/broker.env /etc/funding-guard/release.env -/etc/funding-guard/live-risk-approval.json -/run/funding-guard-live-credentials
+DevicePolicy=closed
+DeviceAllow=/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_vol032543f6bfdb5a445 r
+DeviceAllow=/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_vol03f04b74302ffde92-part1 r

@@ -1,0 +1,116 @@
+x-runtime: &runtime
+  platform: linux/arm64
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  init: true
+  restart: 'no'
+  tmpfs: ['/tmp:size=32m,mode=1777']
+  logging: &logs
+    driver: json-file
+    options: { max-size: '5m', max-file: '2' }
+services:
+  db:
+    image: postgres:17.12-alpine@sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67
+    platform: linux/arm64
+    user: '70:70'
+    restart: 'no'
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    shm_size: 96m
+    mem_limit: 512m
+    cpus: 0.8
+    command:
+      [
+        '-c',
+        'max_connections=40',
+        '-c',
+        'shared_buffers=96MB',
+        '-c',
+        'work_mem=4MB',
+        '-c',
+        'statement_timeout=15000',
+        '-c',
+        'idle_in_transaction_session_timeout=10000',
+        '-c',
+        'log_statement=none',
+        '-c',
+        'log_parameter_max_length_on_error=0',
+        '-c',
+        'log_parameter_max_length=0',
+      ]
+    entrypoint: ['postgres']
+    volumes:
+      - type: bind
+        source: /srv/funding-guard-data/pgdata
+        target: /var/lib/postgresql/data
+        bind:
+          create_host_path: false
+    # The host broker reaches this private bridge address after host firewall acceptance.
+    networks:
+      data: { ipv4_address: 172.30.74.2 }
+    logging: *logs
+    healthcheck:
+      test: ['CMD', 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres']
+      interval: 5s
+      start_period: 30s
+      timeout: 5s
+      retries: 8
+  api:
+    <<: *runtime
+    image: ${FG_APP_IMAGE:?Immutable app digest required}
+    user: '10001:10001'
+    mem_limit: 384m
+    cpus: 0.65
+    environment:
+      FG_DEPLOYED: '1'
+      NODE_ENV: production
+      FUNDING_GUARD_MODE: hosted
+      HOSTED_CONTAINER_BIND: private
+      EVIDENCE_EXTRACTION_MODE: disabled
+      FINANCIAL_INTELLIGENCE_MODE: disabled
+      FINANCIAL_INTELLIGENCE_V2_MODE: disabled
+      HOSTED_PROXY_IP: 172.30.73.2
+      HOSTED_STORAGE_STATUS: /run/fg-storage/admission.json
+      AWS_EC2_METADATA_DISABLED: 'true'
+    command: ['node', '--env-file=/run/fg-api/runtime.env', 'apps/api/dist/server.js']
+    volumes:
+      - /etc/funding-guard/api:/run/fg-api:ro
+      - /var/lib/funding-guard/admission:/run/fg-storage:ro
+    networks: [edge, data]
+    depends_on: { db: { condition: service_healthy } }
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3001/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))",
+        ]
+      interval: 5s
+      start_period: 30s
+      timeout: 8s
+      retries: 8
+  proxy:
+    <<: *runtime
+    image: ${FG_PROXY_IMAGE:?Immutable proxy digest required}
+    user: '101:101'
+    mem_limit: 96m
+    cpus: 0.2
+    ports: ['80:8080', '443:8443']
+    volumes:
+      - /etc/funding-guard/proxy/nginx.conf:/etc/nginx/nginx.conf:ro
+      - /etc/funding-guard/proxy/tls:/run/fg-tls:ro
+      - /var/lib/funding-guard/acme:/run/fg-acme:ro
+    networks:
+      edge: { ipv4_address: 172.30.73.2 }
+    depends_on: { api: { condition: service_healthy } }
+networks:
+  edge:
+    driver: bridge
+    driver_opts: { com.docker.network.bridge.name: br-fg-edge }
+    ipam: { config: [{ subnet: 172.30.73.0/28, ip_range: 172.30.73.8/29 }] }
+  data:
+    internal: true
+    driver_opts: { com.docker.network.bridge.name: br-fg-db }
+    ipam: { config: [{ subnet: 172.30.74.0/28 }] }

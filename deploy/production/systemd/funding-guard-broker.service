@@ -1,0 +1,39 @@
+[Unit]
+Description=Funding Guard host broker (offline mock only)
+After=network-online.target funding-guard-firewall.service
+Requires=funding-guard-firewall.service
+RequiresMountsFor=/var/lib/funding-guard-witness
+ConditionPathExists=/etc/funding-guard/host-mock.enabled
+
+[Service]
+Type=simple
+User=fgbroker
+Group=fgipc
+EnvironmentFile=/etc/funding-guard/broker.env
+Environment=INFERENCE_BROKER_MODE=offline-host-mock
+Environment=INFERENCE_BROKER_SOCKET=/run/funding-guard-broker/inference.sock
+Environment=INFERENCE_WITNESS=/var/lib/funding-guard-witness/state
+Environment=AWS_EC2_METADATA_DISABLED=true
+ExecStartPre=+/opt/funding-guard/bin/release check-start
+ExecStart=/usr/bin/node /opt/funding-guard/broker/apps/api/dist/inference/broker-main.js
+RuntimeDirectory=funding-guard-broker
+RuntimeDirectoryMode=0750
+UMask=0027
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=172.30.74.2/32
+CapabilityBoundingSet=
+ReadWritePaths=/var/lib/funding-guard-witness /run/funding-guard-broker
+MemoryMax=192M
+CPUQuota=35%
+Restart=no
+TimeoutStopSec=35
+KillMode=control-group

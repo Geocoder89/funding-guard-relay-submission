@@ -1,0 +1,26 @@
+{
+  "final": {
+    "decision-desktop": 1405,
+    "portfolio-desktop": 1000,
+    "history-desktop": 1077,
+    "evidence-desktop": 1122,
+    "decision-mobile": 3047,
+    "portfolio-mobile": 1851,
+    "history-mobile": 1717,
+    "evidence-mobile": 2119
+  },
+  "compact": {
+    "decision-desktop": 1224,
+    "portfolio-desktop": 1000,
+    "history-desktop": 1000,
+    "evidence-desktop": 1000,
+    "decision-mobile": 2138,
+    "portfolio-mobile": 1692,
+    "history-mobile": 1368,
+    "evidence-mobile": 1377
+  },
+  "mobile_above_fold": true,
+  "jump_focus": true,
+  "skip_link": true,
+  "skip_target": true
+}

@@ -1,0 +1,9 @@
+[Unit]
+Description=Check the explicit Funding Guard inference window
+ConditionPathExists=/etc/funding-guard/live.enabled
+
+[Timer]
+OnActiveSec=30s
+OnUnitActiveSec=30s
+AccuracySec=5s
+Unit=funding-guard-live-window.service

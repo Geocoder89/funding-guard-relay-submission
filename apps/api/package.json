@@ -1,0 +1,35 @@
+{
+  "name": "@funding-guard/api",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "db:validate": "prisma validate",
+    "db:generate": "prisma generate",
+    "db:migrate": "prisma migrate deploy",
+    "db:status": "prisma migrate status",
+    "db:seed": "node --conditions=funding-guard-source --import tsx scripts/seed.ts",
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/server.js",
+    "dev": "node --conditions=funding-guard-source --import tsx src/server.ts"
+  },
+  "dependencies": {
+    "@aws-sdk/client-bedrock-runtime": "3.1184.0",
+    "@funding-guard/contracts": "0.0.0",
+    "@funding-guard/domain": "0.0.0",
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
+    "@smithy/core": "3.41.1",
+    "@smithy/signature-v4": "5.7.5",
+    "express": "^5.1.0",
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.0",
+    "@types/pg": "8.23.1",
+    "prisma": "7.10.1",
+    "tsx": "4.22.0"
+  }
+}

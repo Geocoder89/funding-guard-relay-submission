@@ -1,0 +1,136 @@
+x-build: &build
+  context: ../..
+  dockerfile: deploy/rehearsal/Dockerfile
+  args:
+    NODE_BASE: ${FG_NODE_BASE:?Pinned ARM64 Node image required}
+    PROXY_BASE: ${FG_PROXY_BASE:?Pinned ARM64 nginx image required}
+x-runtime: &runtime
+  platform: linux/arm64
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  init: true
+  tmpfs: ['/tmp:size=32m,mode=1777']
+  logging:
+    driver: json-file
+    options: { max-size: '5m', max-file: '2' }
+
+services:
+  db:
+    image: ${FG_POSTGRES_BASE:?Pinned ARM64 PostgreSQL image required}
+    platform: linux/arm64
+    user: postgres
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    shm_size: 96m
+    mem_limit: 512m
+    cpus: 0.80
+    environment:
+      POSTGRES_DB: funding_guard_m3a_test
+      POSTGRES_PASSWORD_FILE: /run/rehearsal/password
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256 --auth-local=peer
+    command:
+      ['postgres', '-c', 'max_connections=40', '-c', 'shared_buffers=96MB', '-c', 'work_mem=4MB']
+    volumes:
+      - database:/var/lib/postgresql/data
+      - ${FG_REHEARSAL_DIR:?Private rehearsal inputs required}/password:/run/rehearsal/password:ro
+    networks: [data]
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -U postgres -d funding_guard_m3a_test']
+      interval: 2s
+      timeout: 2s
+      retries: 20
+  api:
+    <<: *runtime
+    build: { <<: *build, target: app }
+    image: funding-guard-rehearsal-app:local
+    user: '10001:10001'
+    mem_limit: 384m
+    cpus: 0.65
+    networks: [edge, data]
+    command: ['node', '--env-file=/run/fg-api/runtime.env', 'apps/api/dist/server.js']
+    volumes:
+      - api-config:/run/fg-api:ro
+      - socket:/run/fg-socket:ro
+    depends_on: { db: { condition: service_healthy } }
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3001/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))",
+        ]
+      interval: 4s
+      timeout: 8s
+      start_period: 20s
+      retries: 10
+  broker:
+    <<: *runtime
+    image: funding-guard-rehearsal-app:local
+    user: '10002:10001'
+    mem_limit: 192m
+    cpus: 0.35
+    stop_grace_period: 35s
+    networks: [data]
+    command:
+      ['node', '--env-file=/run/fg-broker/broker.env', 'apps/api/dist/inference/broker-main.js']
+    volumes:
+      - broker-config:/run/fg-broker:ro
+      - socket:/run/fg-socket
+      - witness:/run/fg-witness
+    depends_on: { db: { condition: service_healthy } }
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "const c=require('node:net').connect('/run/fg-socket/broker.sock');c.on('connect',()=>c.end());c.on('error',()=>process.exit(1))",
+        ]
+      interval: 4s
+      timeout: 8s
+      start_period: 20s
+      retries: 10
+  proxy:
+    <<: *runtime
+    build: { <<: *build, target: proxy }
+    image: funding-guard-rehearsal-proxy:local
+    user: '101:101'
+    mem_limit: 96m
+    cpus: 0.20
+    networks: [edge]
+    ports: ['127.0.0.1:58443:8443']
+    volumes: [tls:/run/fg-tls:ro]
+    depends_on: { api: { condition: service_healthy } }
+  operator:
+    profiles: [tools]
+    platform: linux/arm64
+    build: { <<: *build, target: operator }
+    image: funding-guard-rehearsal-tools:local
+    environment:
+      FG_REHEARSAL_NETWORK: '1'
+      INFERENCE_CONTAINER_FENCE: '1'
+      AWS_EC2_METADATA_DISABLED: 'true'
+    networks: [data]
+    volumes:
+      - ${FG_REHEARSAL_DIR:?Private rehearsal inputs required}:/run/rehearsal:ro
+      - api-config:/run/fg-api
+      - broker-config:/run/fg-broker
+      - operator-config:/run/fg-operator
+      - socket:/run/fg-socket
+      - witness:/run/fg-witness
+      - tls:/run/fg-tls
+    depends_on: { db: { condition: service_healthy } }
+
+networks:
+  edge:
+  data: { internal: true }
+volumes:
+  database:
+  api-config:
+  broker-config:
+  operator-config:
+  socket:
+  witness:
+  tls:

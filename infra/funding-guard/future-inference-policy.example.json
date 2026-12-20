@@ -1,0 +1,24 @@
+{
+  "status": "DORMANT_EXAMPLE_NOT_AN_IAM_POLICY_ATTACHMENT",
+  "trust": "A separately approved host broker principal ARN only, after independent process and metadata isolation",
+  "permissionTemplate": {
+    "Version": "2012-10-17",
+    "Statement": [
+      {
+        "Effect": "Allow",
+        "Action": ["bedrock:InvokeModel"],
+        "Resource": ["<approved-us-east-1-geographic-inference-profile-arn>"]
+      },
+      {
+        "Effect": "Allow",
+        "Action": ["bedrock:InvokeModel"],
+        "Resource": ["<one-entry-per-verified-destination-region-foundation-model-arn>"],
+        "Condition": {
+          "StringEquals": {
+            "bedrock:InferenceProfileArn": "<approved-us-east-1-geographic-inference-profile-arn>"
+          }
+        }
+      }
+    ]
+  }
+}

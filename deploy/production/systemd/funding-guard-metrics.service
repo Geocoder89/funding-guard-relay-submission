@@ -1,0 +1,7 @@
+[Unit]
+Description=Funding Guard metrics
+ConditionPathExists=/etc/funding-guard/metrics.enabled
+
+[Service]
+Type=oneshot
+ExecStart=/opt/funding-guard/bin/metrics

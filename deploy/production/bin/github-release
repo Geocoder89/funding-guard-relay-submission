@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ ${GITHUB_EVENT_NAME:-} == workflow_dispatch && ${GITHUB_REF:-} == refs/heads/main && ${GITHUB_REPOSITORY:-} == example-owner/funding-guard-example ]]
+[[ -n ${RELEASE_APPROVAL:-} ]]
+unset RELEASE_APPROVAL
+[[ $(uname -m) == aarch64 && $AWS_REGION == us-east-1 ]]
+[[ $FG_ACCOUNT =~ ^[0-9]{12}$ && $FG_DEPLOYMENT =~ ^[a-z][a-z0-9-]{2,20}$ && $GITHUB_SHA =~ ^[a-f0-9]{40}$ ]]
+project="funding-guard-$FG_DEPLOYMENT"
+[[ $RELEASE_ROLE == "arn:aws:iam::$FG_ACCOUNT:role/$project-approved-release" ]]
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+umask 077
+registry="$FG_ACCOUNT.dkr.ecr.us-east-1.amazonaws.com"
+if [[ $RELEASE_OPERATION == publish ]]; then
+  [[ $SCANNER_IMAGE =~ ^[a-z0-9./_-]+(:[a-zA-Z0-9._-]+)?@sha256:[a-f0-9]{64}$ ]]
+  # Reuse the source-controlled digest pins. This file contains no credentials.
+  source deploy/rehearsal/images.env
+  for target in app proxy; do
+    docker build --platform linux/arm64 -f deploy/rehearsal/Dockerfile --target "$target" \
+      --build-arg NODE_BASE="$FG_NODE_BASE" --build-arg PROXY_BASE="$FG_PROXY_BASE" \
+      -t "$registry/$project/$target:sha-$GITHUB_SHA" .
+    docker save -o "$tmp/$target.tar" "$registry/$project/$target:sha-$GITHUB_SHA"
+    docker run --rm --mount "type=bind,source=$tmp/$target.tar,target=/scan/image.tar,readonly" \
+      "$SCANNER_IMAGE" image --input /scan/image.tar --scanners vuln --severity HIGH,CRITICAL --exit-code 1
+  done
+elif [[ $RELEASE_OPERATION == activate ]]; then
+  [[ $APP_DIGEST =~ ^sha256:[a-f0-9]{64}$ && $PROXY_DIGEST =~ ^sha256:[a-f0-9]{64}$ ]]
+  [[ $FG_INSTANCE =~ ^i-[0-9a-f]{17}$ && $FG_SSM_VERSION =~ ^[1-9][0-9]*$ ]]
+else
+  exit 2
+fi
+# No AWS login occurs until inputs have passed validation and publication images passed the scan.
+curl --silent --show-error --fail -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+ "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sts.amazonaws.com" | jq -er .value > "$tmp/oidc"
+read -r AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN < <(
+  aws sts assume-role-with-web-identity --role-arn "$RELEASE_ROLE" --role-session-name "fg-${GITHUB_RUN_ID}" \
+   --duration-seconds 900 --web-identity-token "file://$tmp/oidc" --output json |
+  jq -er '.Credentials | [.AccessKeyId,.SecretAccessKey,.SessionToken] | @tsv'
+)
+export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+printf '::add-mask::%s\n' "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" "$AWS_SESSION_TOKEN"
+if [[ $RELEASE_OPERATION == publish ]]; then
+  export DOCKER_CONFIG="$tmp/docker"
+  mkdir "$DOCKER_CONFIG"
+  aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+  for target in app proxy; do
+    docker push "$registry/$project/$target:sha-$GITHUB_SHA"
+    digest=$(aws ecr describe-images --repository-name "$project/$target" --image-ids imageTag="sha-$GITHUB_SHA" --query 'imageDetails[0].imageDigest' --output text)
+    [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]]
+    printf '%s %s@%s\n' "$GITHUB_SHA" "$registry/$project/$target" "$digest" >> "$GITHUB_STEP_SUMMARY"
+  done
+else
+  params=$(jq -cn --arg app "$APP_DIGEST" --arg proxy "$PROXY_DIGEST" '{AppDigest:[$app],ProxyDigest:[$proxy]}')
+  command=$(aws ssm send-command --instance-ids "$FG_INSTANCE" --document-name "$project-release" --document-version "$FG_SSM_VERSION" --parameters "$params" --query 'Command.CommandId' --output text)
+  printf 'Submitted reviewed SSM command %s. Owner verifies its result, HTTPS readiness and scope.\n' "$command" >> "$GITHUB_STEP_SUMMARY"
+fi

@@ -1,0 +1,7 @@
+[Unit]
+Description=Funding Guard renew
+ConditionPathExists=/etc/funding-guard/renew.enabled
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/certbot renew --webroot -w /var/lib/funding-guard/acme --deploy-hook /opt/funding-guard/bin/install-certificate --quiet

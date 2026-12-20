@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $EUID == 0 && $# == 0 ]]
+dir=/var/lib/funding-guard/admission
+install -d -m 0755 "$dir"
+allow=false
+if /opt/funding-guard/bin/release check-start; then
+  # Verify the mount on every check and leave the denial writable even when the mount is absent.
+  usage=$(df -P /srv/funding-guard-data / | awk 'NR==2{gsub(/%/,"",$5);v=$5} NR==3{gsub(/%/,"",$5);print v,$5}') || usage=
+  read -r disk root <<< "$usage"
+  if [[ $disk =~ ^[0-9]+$ && $root =~ ^[0-9]+$ ]] && (( disk < 80 && root < 80 )); then
+    allow=true
+  fi
+fi
+tmp=$(mktemp "$dir/.admission.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+printf '{"at":%s000,"allow":%s}\n' "$(date -u +%s)" "$allow" > "$tmp"
+chmod 0444 "$tmp"
+mv -f "$tmp" "$dir/admission.json"

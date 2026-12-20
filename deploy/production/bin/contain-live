@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root=/opt/funding-guard
+state=/etc/funding-guard
+project=funding-guard-offline-test
+live=funding-guard-live-broker.service
+credentials=funding-guard-live-credentials.service
+credential_file=/run/funding-guard-live-credentials/session.json
+
+compose_base() {
+  docker compose -p "$project" --env-file "$state/release.env" -f "$root/compose.yaml" "$@"
+}
+
+remove_enable_marker() {
+  if [[ -e $state/live.enabled || -L $state/live.enabled ]]; then
+    unlink "$state/live.enabled"
+  fi
+}
+
+suspend_and_verify() (
+  set -euo pipefail
+  umask 077
+  source_tool=/run/funding-guard-m73f/production-control.js
+  expected=f10253be59cbf2b11aa2d7fe2c5870477b27abad06550047f06ccce551db632f
+  manifest=$root/broker-control.sha256
+  if [[ -e $manifest ]]; then
+    [[ ! -L $manifest && $(stat -c '%u:%g:%a' "$manifest") == 0:0:600 ]] || return 1
+    expected=$(<"$manifest")
+    source_tool=$root/broker/apps/api/scripts/hosted/production-control.js
+  fi
+  [[ $expected =~ ^[a-f0-9]{64}$ && $(sha256sum "$source_tool" | cut -d' ' -f1) == "$expected" ]] || return 1
+  [[ $(stat -c '%u:%g:%a' "$state/owner.env") == 0:0:600 ]] || return 1
+  scratch=$(mktemp -d /run/fg-root-suspend.XXXXXX) || return 1
+  trap 'if [[ -e $scratch/scripts/hosted/control.mjs ]]; then unlink "$scratch/scripts/hosted/control.mjs"; fi; if [[ -L $scratch/dist ]]; then unlink "$scratch/dist"; fi; rmdir "$scratch/scripts/hosted" "$scratch/scripts" "$scratch" 2>/dev/null || true' EXIT
+  mkdir -p "$scratch/scripts/hosted" || return 1
+  ln -s "$root/broker/apps/api/dist" "$scratch/dist" || return 1
+  install -m 0600 "$source_tool" "$scratch/scripts/hosted/control.mjs" || return 1
+  export AWS_EC2_METADATA_DISABLED=true FG_APPROVED_CONTROL_ADMIN=yes FG_EXPECTED_CONTROL_DB=fg_relay_control FG_ACCOUNT_ID=000000000000
+  /usr/bin/node --env-file="$state/owner.env" "$scratch/scripts/hosted/control.mjs" suspend-inference || return 1
+  /usr/bin/node --env-file="$state/owner.env" "$scratch/scripts/hosted/control.mjs" verify-suspended
+)
+
+stop_unit() {
+  systemctl stop "$1"
+}
+
+units_drained() {
+  local unit phase cg
+  for unit in "$live" "$credentials"; do
+    phase=$(systemctl show -p ActiveState --value "$unit") || return 1
+    [[ $phase == inactive || $phase == failed ]] || return 1
+    [[ $(systemctl show -p MainPID --value "$unit") == 0 ]] || return 1
+    [[ $(systemctl show -p ControlPID --value "$unit") == 0 ]] || return 1
+  done
+  for cg in "$@"; do
+    if [[ -n $cg && -e /sys/fs/cgroup$cg/cgroup.events ]]; then
+      grep -Fxq 'populated 0' "/sys/fs/cgroup$cg/cgroup.events" || return 1
+    fi
+  done
+}
+
+retire_credential() {
+  local rc=0
+  if [[ -f $credential_file ]]; then
+    printf 'Retired local STS credential. Session expiration UTC: '
+    jq -er '.Expiration' "$credential_file" || rc=1
+    unlink "$credential_file" || return 1
+  fi
+  return "$rc"
+}
+
+restore_api() {
+  local api
+  api=$(compose_base ps -q api) || return 1
+  if [[ -n $api ]] && [[ $(docker inspect -f '{{.State.Health.Status}}' "$api") == healthy ]] &&
+    [[ $(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$api" |
+      grep -Ec '^(EVIDENCE_EXTRACTION_MODE|FINANCIAL_INTELLIGENCE_MODE|FINANCIAL_INTELLIGENCE_V2_MODE)=disabled$') == 3 ]]; then
+    return 0
+  fi
+  "$root/bin/release" activate "$1" "$2"
+}
+
+contain_live() {
+  local rc=0 live_cgroup='' credentials_cgroup='' captured=true
+  remove_enable_marker || { printf 'Live enable marker removal failed\n' >&2; rc=1; }
+  # Each independent fence runs even if another one fails.
+  suspend_and_verify || { printf 'Database or independent witness suspension could not be verified\n' >&2; rc=1; }
+  live_cgroup=$(systemctl show -p ControlGroup --value "$live") || captured=false
+  credentials_cgroup=$(systemctl show -p ControlGroup --value "$credentials") || captured=false
+  stop_unit "$live" || { printf 'Live broker stop reported failure\n' >&2; rc=1; }
+  if [[ -f /etc/systemd/system/funding-guard-live-window.timer ]]; then
+    stop_unit funding-guard-live-window.timer || { printf 'Live window timer stop reported failure\n' >&2; rc=1; }
+  fi
+  stop_unit "$credentials" || { printf 'Credential service stop reported failure\n' >&2; rc=1; }
+  if [[ $captured == true ]] && units_drained "$live_cgroup" "$credentials_cgroup"; then
+    retire_credential || { printf 'Local credential retirement could not be verified\n' >&2; rc=1; }
+  else
+    printf 'Process drainage unverified. Local credentials retained for reconciliation.\n' >&2
+    rc=1
+  fi
+  restore_api "$@" || { printf 'Deterministic API restoration could not be verified\n' >&2; rc=1; }
+  if ((rc == 0)); then printf 'Database and independent witness suspended. Services drained and deterministic API verified.\n'; fi
+  return "$rc"
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  [[ $EUID == 0 && $# == 2 ]]
+  contain_live "$@"
+fi

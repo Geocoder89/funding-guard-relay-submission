@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $# == 1 && ( $1 == verify || $1 == mount-view ) ]]
+
+witness=/var/lib/funding-guard-witness
+backing=/var/lib/funding-guard-witness-store
+database=/srv/funding-guard-data
+root_partition=/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_vol03f04b74302ffde92-part1
+root_uuid=22c489ce-5385-4da4-8b47-a9eebefd0bc8
+
+refuse() {
+  printf 'Funding Guard broker storage refused: %s\n' "$1" >&2
+  exit 1
+}
+
+# Check the kernel's live mount table from each service's own mount namespace.
+[[ $(realpath -e -- "$witness") == "$witness" && $(realpath -e -- "$backing") == "$backing" ]] ||
+  refuse 'missing or noncanonical witness path'
+root=$(findmnt -rn --mountpoint / -o MAJ:MIN,FSROOT,FSTYPE) ||
+  refuse 'root filesystem unavailable'
+[[ $root =~ ^([0-9]+:[0-9]+)[[:space:]]/[[:space:]]xfs$ ]] ||
+  refuse 'unexpected root filesystem'
+root_number="${BASH_REMATCH[1]}"
+mounted=$(findmnt -rn --mountpoint "$witness" -o MAJ:MIN,FSROOT,FSTYPE) ||
+  refuse 'dedicated witness mount is absent'
+[[ $mounted == "$root_number $backing xfs" ]] ||
+  refuse 'wrong witness device or bind source'
+[[ $(findmnt -rn --target "$backing" -o TARGET,MAJ:MIN) == "/ $root_number" ]] ||
+  refuse 'witness backing path is outside the root filesystem'
+db_number=$(findmnt -rn --mountpoint "$database" -o MAJ:MIN) ||
+  refuse 'dedicated database mount is absent'
+[[ $db_number =~ ^[0-9]+:[0-9]+$ && $db_number != "$root_number" ]] ||
+  refuse 'witness and database mounts are not independent'
+[[ $(stat -c '%u:%g:%a' "$witness") == '0:10001:750' ]] ||
+  refuse 'unsafe witness mount ownership or mode'
+
+if [[ $1 == verify ]]; then
+  [[ $EUID == 0 ]] || refuse 'host verification requires the root verifier'
+  /opt/funding-guard/bin/release check-start
+  device=$(realpath -e -- "$root_partition") ||
+    refuse 'approved root EBS partition is unavailable'
+  [[ $(lsblk -dnro MAJ:MIN,TYPE -- "$device") == "$root_number part" ]] ||
+    refuse 'root EBS partition does not back the witness'
+  uuid=$(blkid -p -s UUID -o value -- "$device") ||
+    refuse 'witness filesystem UUID could not be probed'
+  [[ $uuid == "$root_uuid" ]] || refuse 'witness filesystem UUID mismatch'
+else
+  [[ $EUID == 10002 && $(id -g) == 10001 ]] ||
+    refuse 'mount view must run as the broker'
+fi

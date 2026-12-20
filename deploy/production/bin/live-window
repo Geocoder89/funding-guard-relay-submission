@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $EUID == 0 && $# == 0 ]]
+root=/opt/funding-guard
+state=/etc/funding-guard
+credential=/run/funding-guard-live-credentials/session.json
+approval=$state/live-risk-approval.json
+window_ok() {
+  [[ -f $state/live.enabled && ! -L $state/live.enabled && $(stat -c '%u:%a' "$state/live.enabled") == 0:600 ]] || return 1
+  [[ -f $approval && ! -L $approval && $(stat -c '%u:%a' "$approval") == 0:440 ]]
+}
+verify_active_window() {
+  local seal=$root/broker-control.sha256 operator=$root/broker/apps/api/scripts/hosted/production-control.js
+  [[ -f $seal && ! -L $seal && $(stat -c '%u:%g:%a' "$seal") == 0:0:600 ]] || return 1
+  [[ $(<"$seal") =~ ^[a-f0-9]{64}$ && $(sha256sum "$operator" | cut -d' ' -f1) == "$(<"$seal")" ]] || return 1
+  [[ -f $state/owner.env && ! -L $state/owner.env && $(stat -c '%u:%g:%a' "$state/owner.env") == 0:0:600 ]] || return 1
+  AWS_EC2_METADATA_DISABLED=true FG_APPROVED_CONTROL_ADMIN=yes FG_EXPECTED_CONTROL_DB=fg_relay_control FG_ACCOUNT_ID=000000000000 \
+    /usr/bin/node --env-file="$state/owner.env" "$operator" verify-live-window
+}
+contain() {
+  local approved app proxy prefix
+  approved=$state/release.env
+  [[ -f $approved && ! -L $approved && $(stat -c '%u:%a' "$approved") == 0:600 ]] || return 1
+  prefix='000000000000.dkr.ecr.us-east-1.amazonaws.com/funding-guard-offline-test'
+  app=$(sed -n "s|^FG_APP_IMAGE=$prefix/app@||p" "$approved")
+  proxy=$(sed -n "s|^FG_PROXY_IMAGE=$prefix/proxy@||p" "$approved")
+  [[ $app =~ ^sha256:[a-f0-9]{64}$ && $proxy =~ ^sha256:[a-f0-9]{64}$ ]] || return 1
+  "$root/bin/contain-live" "$app" "$proxy"
+}
+# This timer is started explicitly after the guarded reload. It never starts a broker.
+if [[ ! -e $state/live.enabled ]]; then exit 0; fi
+if ! window_ok || ! "$root/bin/release" check-deadline; then contain; exit; fi
+now=$(date -u +%s)
+if ! ends=$(jq -er '.expiresAt | strings' "$approval") ||
+  ! end=$(date -u -d "$ends" +%s) || ((now >= end)) ||
+  ! systemctl is-active --quiet funding-guard-live-broker.service || ! verify_active_window; then
+  contain
+  exit
+fi
+# The application also stops admission at the approved timestamp, even if the timer is delayed.
+if ! expiry=$(jq -er '.Expiration | strings' "$credential") ||
+  ! expires=$(date -u -d "$expiry" +%s) || ((expires <= now)); then
+  contain
+  exit
+fi
+# Only a verified external-review operating approval permits unattended rotation.
+if ! jq -e '.window.kind=="RELAY" or .window.kind=="FRIEND" or .window.kind=="EXTERNAL"' "$approval" >/dev/null; then exit 0; fi
+if ((expires - now <= 300 && end - now >= 150)); then
+  # The existing helper obtains a bounded role session and atomically replaces the file.
+  # A failed refresh closes the window instead of repeatedly issuing sessions.
+  if ! systemctl start funding-guard-live-credentials.service; then contain; fi
+fi

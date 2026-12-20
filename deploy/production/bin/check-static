@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../../.."
+for script in deploy/production/bin/*; do
+  case "$script" in *.mjs) node --check "$script" ;; *) bash -n "$script" ;; esac
+done
+# Keep the shell-less minimal proxy recipe and its reviewed immutable base aligned.
+python3 - <<'PY_PROXY'
+from pathlib import Path
+import re
+
+pins = {}
+for raw in Path("deploy/rehearsal/images.env").read_text().splitlines():
+    line = raw.strip()
+    if not line or line.startswith("#"):
+        continue
+    match = re.fullmatch(r"(FG_(?:NODE|POSTGRES|PROXY)_BASE)=([a-z0-9./_-]+(?::[a-zA-Z0-9._-]+)?@sha256:[a-f0-9]{64})", line)
+    assert match and match[1] not in pins, "Invalid or duplicate base-image pin"
+    pins[match[1]] = match[2]
+assert set(pins) == {"FG_NODE_BASE", "FG_POSTGRES_BASE", "FG_PROXY_BASE"}
+assert pins["FG_PROXY_BASE"] == "cgr.dev/chainguard/nginx@sha256:7ff998da7f7fefcffe972025e06e69d1e4f351f37f51a512d2a0c22baeb8605a"
+stage = Path("deploy/rehearsal/Dockerfile").read_text().split("FROM ${PROXY_BASE} AS proxy\n")
+assert len(stage) == 2
+instructions = [line for line in stage[1].splitlines() if line and not line.startswith("#")]
+assert instructions == [
+    'USER 0:0',
+    'COPY --chown=0:0 deploy/rehearsal/nginx.conf /etc/nginx/nginx.conf',
+    'COPY --chown=0:0 --from=builder /app/apps/web/dist/ /usr/share/nginx/html/',
+    'RUN --mount=type=bind,from=app,source=/,target=/fg-build-tools,ro ["/fg-build-tools/lib/ld-linux-aarch64.so.1", "--library-path", "/fg-build-tools/lib/aarch64-linux-gnu:/fg-build-tools/usr/lib/aarch64-linux-gnu", "/fg-build-tools/usr/bin/rm", "--", "/usr/share/nginx/html/50x.html"]',
+    'USER 101:101',
+    'ENTRYPOINT ["/usr/sbin/nginx"]',
+    'CMD ["-c", "/etc/nginx/nginx.conf", "-e", "/dev/stderr", "-g", "daemon off;"]',
+], "Minimal proxy stage changed; review it and update the static contract together"
+PY_PROXY
+export FG_APP_IMAGE=offline.invalid/funding-guard-static/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+export FG_PROXY_IMAGE=offline.invalid/funding-guard-static/proxy@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+docker compose -p funding-guard-static -f deploy/production/compose.yaml config --format json |
+python3 -c '
+import json, sys
+d=json.load(sys.stdin)
+s=d["services"]
+assert d["networks"]["data"]["internal"]
+assert set(s)=={"db","api","proxy"}
+assert all(service["platform"]=="linux/arm64" for service in s.values())
+assert all("ports" not in s[service] for service in ("db","api"))
+assert {int(rule["published"]) for rule in s["proxy"]["ports"]}=={80,443}
+assert s["api"]["environment"]["FG_DEPLOYED"]=="1"
+assert s["api"]["environment"]["FINANCIAL_INTELLIGENCE_V2_MODE"]=="disabled"
+assert all("/var/run/docker.sock" not in str(service.get("volumes",[])) for service in s.values())
+assert s["api"]["environment"]["NODE_ENV"]=="production"
+db=s["db"]
+assert db["entrypoint"]==["postgres"] and db["user"]=="70:70" and db["command"][0]=="-c"
+assert db["image"]=="postgres:17.12-alpine@sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67"
+assert len(db["volumes"])==1
+volume=db["volumes"][0]
+assert volume["type"]=="bind"
+assert volume["source"]=="/srv/funding-guard-data/pgdata" and volume["target"]=="/var/lib/postgresql/data"
+assert volume.get("bind",{}).get("create_host_path",False) is False
+for name,service in s.items():
+    assert service["user"] not in ("0","root") and "ALL" in service["cap_drop"]
+    assert service["restart"]=="no"
+    assert service["logging"]["options"]=={"max-file":"2","max-size":"5m"}
+    for volume in service.get("volumes",[]):
+        assert ".aws" not in volume["source"]
+'
+grep -Fxq '          create_host_path: false' deploy/production/compose.yaml
+grep -Fqx '**/node_modules' .dockerignore
+grep -Fqx '**/.env*' .dockerignore
+grep -Fqx '**/.funding-guard*' .dockerignore
+! grep -Eq '^!.*\.aws' .dockerignore
+# The release command must stop before Compose or AWS tooling on an ordinary untrusted invocation.
+if GITHUB_EVENT_NAME=pull_request bash deploy/production/bin/github-release >/dev/null 2>&1; then exit 1; fi
+if bash deploy/production/bin/release destroy >/dev/null 2>&1; then exit 1; fi
+docker compose -p funding-guard-static -f deploy/production/compose.yaml -f deploy/production/compose.live-activation.yaml config --format json |
+python3 -c '
+import json, sys
+services=json.load(sys.stdin)["services"]
+api=services["api"]
+assert api["environment"]["FG_APPROVED_HOST_BEDROCK_ROUTE"]=="mvp-estimated-risk-v1"
+assert api["environment"]["FINANCIAL_INTELLIGENCE_MODE"]=="disabled"
+assert [v["target"] for v in api["volumes"] if "broker" in v["target"]]==["/run/funding-guard-broker"]
+assert not any("credentials" in str(v) for v in api["volumes"])
+assert "ports" not in api and "ports" not in services["db"]
+'
+grep -Fqx 'nameserver 10.73.0.2' deploy/production/broker-resolv.conf
+grep -Fqx 'BindReadOnlyPaths=/opt/funding-guard/broker-resolv.conf:/etc/resolv.conf' \
+  deploy/production/systemd/funding-guard-live-broker.service
+echo 'Production Compose and shell boundaries passed static checks.'

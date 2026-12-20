@@ -1,0 +1,20 @@
+{
+  "version": "mvp-estimated-risk-v1",
+  "ownerAcceptedEstimate": false,
+  "deploymentId": "<reviewed deployment UUID>",
+  "accountId": "<reviewed AWS account ID>",
+  "region": "us-east-1",
+  "model": "anthropic.claude-haiku-4-5-20251001-v1:0",
+  "profile": "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+  "reviewedAt": "<reviewed UTC timestamp>",
+  "startsAt": "<approved UTC start>",
+  "expiresAt": "<approved UTC expiration>",
+  "contextPlanningTokens": 200000,
+  "inputMicroUsdPerMillion": 1100000,
+  "outputMicroUsdPerMillion": 5500000,
+  "reservationMicroUsd": 240000,
+  "dispatchCeiling": 40,
+  "monetaryCeilingMicroUsd": 9600000,
+  "initialDispatchCeiling": 4,
+  "configVersion": "standard-converse-v1"
+}

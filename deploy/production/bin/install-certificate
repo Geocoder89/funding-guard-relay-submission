@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $EUID == 0 && $# == 0 ]]
+conf=/etc/funding-guard/deployment.env
+[[ ! -L $conf && $(stat -c '%u:%a' "$conf") == '0:600' ]]
+domain=$(sed -n 's/^FG_DOMAIN=//p' "$conf")
+id=$(sed -n 's/^FG_DEPLOYMENT_ID=//p' "$conf")
+[[ $domain =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ && $id =~ ^[a-z][a-z0-9-]{2,20}$ ]]
+lineage=/etc/letsencrypt/live/"$domain"
+[[ ${RENEWED_LINEAGE:-$lineage} == "$lineage" ]]
+openssl x509 -in "$lineage/fullchain.pem" -noout -checkend 86400 -checkhost "$domain" >/dev/null
+certificate_key=$(openssl x509 -in "$lineage/fullchain.pem" -noout -pubkey | openssl pkey -pubin -outform DER | sha256sum)
+private_key=$(openssl pkey -in "$lineage/privkey.pem" -pubout -outform DER | sha256sum)
+[[ $certificate_key == "$private_key" ]]
+
+project="funding-guard-$id"
+# Share the release lock so the proxy cannot start through the normal
+# activation path between the runtime inspection and certificate publishing.
+exec 9>/run/lock/"$project".lock
+flock -n 9
+proxy=$(docker ps --filter "label=com.docker.compose.project=$project" \
+  --filter label=com.docker.compose.service=proxy --format '{{.ID}}')
+if [[ -n $proxy ]]; then
+  [[ $proxy =~ ^[0-9a-f]+$ && $(docker inspect --format '{{.State.Status}}' "$proxy") == running ]]
+fi
+
+tls=/etc/funding-guard/proxy/tls
+install -d -m 0755 "$tls"
+previous=
+if [[ -L $tls/current ]]; then
+  previous=$(readlink "$tls/current")
+  [[ $previous == pair.* && $previous != */* && -d $tls/$previous && ! -L $tls/$previous ]]
+else
+  [[ ! -e $tls/current ]]
+fi
+# A running proxy must have a prior published pair available for rollback.
+if [[ -n $proxy ]]; then
+  [[ -n $previous && ! -L /etc/funding-guard/release.env &&
+    $(stat -c '%u:%a' /etc/funding-guard/release.env) == '0:600' ]]
+fi
+target=$(mktemp -d "$tls/pair.XXXXXX")
+install -m 0444 "$lineage/fullchain.pem" "$target/fullchain.pem"
+install -o 101 -g 101 -m 0400 "$lineage/privkey.pem" "$target/privkey.pem"
+chown 101:101 "$target"
+chmod 0700 "$target"
+publish() {
+  ln -s "$1" "${target}-link"
+  mv -Tf "${target}-link" "$tls/current"
+}
+publish "$(basename "$target")"
+if [[ -n $proxy ]]; then
+  if ! docker compose -p "$project" --env-file /etc/funding-guard/release.env \
+    -f /opt/funding-guard/compose.yaml exec -T proxy nginx -s reload; then
+    publish "$previous"
+    printf 'Proxy reload failed. Restored the previous current certificate; the new pair is retained for review.\n' >&2
+    exit 1
+  fi
+fi

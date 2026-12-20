@@ -1,0 +1,8 @@
+[Unit]
+Description=Funding Guard approved inference window expiry and Relay credential renewal
+
+[Service]
+Type=oneshot
+ExecStart=/opt/funding-guard/bin/live-window
+UMask=0077
+TimeoutStartSec=150
